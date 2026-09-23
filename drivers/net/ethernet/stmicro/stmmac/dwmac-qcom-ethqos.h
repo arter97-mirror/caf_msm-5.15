@@ -20,6 +20,7 @@
 #include <linux/interconnect.h>
 #include <linux/qtee_shmbridge.h>
 #include "dwmac-qcom-msgq-pvm.h"
+#include <linux/io.h>
 
 #define QCOM_ETH_QOS_MAC_ADDR_LEN 6
 #define QCOM_ETH_QOS_MAC_ADDR_STR_LEN 18
@@ -169,9 +170,20 @@ do {\
 #define VOTE_IDX_5000MBPS 5
 #define VOTE_IDX_10000MBPS 6
 
-//Mac config
-#define XGMAC_RX_CONFIG		0x00000004
-#define XGMAC_CONFIG_LM			BIT(10)
+#define EMAC_DMA_DEBUG_STATUS3	0x302c
+#define DMA_DBG_RDAS_CH_BIT(n)	(1U << (n))
+
+// DMA Debug Status Register bit field macros
+
+#define INVALID_ERROR	-1
+#define TRIGGER_TX_CH_STALL	0
+#define TRIGGER_RX_CH_STALL	1
+#define TRIGGER_MAC_ERROR	2
+#define HW_RESET_RECOVERY	2
+
+#define MAC_CONFIGURATION	0x0
+#define MAC_RE			BIT(0)
+#define MAC_TE			BIT(1)
 
 //Mac config
 #define XGMAC_RX_CONFIG		0x00000004
@@ -207,6 +219,11 @@ do {\
 #define TLMM_MDIO_HDRV_PULL_CTL1_TX_HDRV_16MA ((unsigned long)(0x7))
 
 #define MAC_REG_SIZE 4
+
+#define STATUS_MAC_HW_STALLED    BIT(0)
+#define STATUS_HW_PATH_STALLED   BIT(1)
+#define STATUS_SW_TX_STALLED     BIT(2)
+#define STATUS_SW_RX_STALLED     BIT(3)
 
 enum eth_mode {
 	UNKNOWN         = 0,            /** Unknown */
@@ -416,6 +433,58 @@ struct mac_csr_data {
 	u32 value;
 };
 
+enum stall_status {
+	NO_DATA_AT_ETH,
+	MAC_HW_STALLED,
+	NO_STALL,
+	TX_HW_PATH_STALLED,
+	TX_SW_PATH_STALLED,
+	RX_HW_PATH_STALLED,
+	RX_SW_PATH_STALLED,
+	STALL_UNKNOWN
+};
+
+struct mmc_counters {
+	u32 mmc_tx_octetcount_gb;
+	u32 mmc_rx_octetcount_gb;
+};
+
+struct common_hw_stats {
+	struct mmc_counters *mmc_cnts;
+	u32 iomacro_error;
+};
+
+struct dma_stats {
+	dma_addr_t head_pointer;
+	dma_addr_t current_pointer;
+	dma_addr_t tail_pointer;
+	u32 ring_length;
+	u32 channel_number;
+	bool is_stalled;
+};
+
+struct eth_ethtool_stat {
+	u32 rx_buf_unav_irq[MTL_MAX_RX_QUEUES];
+};
+
+struct health_monitor {
+	struct common_hw_stats *cm_hw_stats;
+	struct dma_stats *tx_dma_stats[MTL_MAX_TX_QUEUES];
+	struct dma_stats *rx_dma_stats[MTL_MAX_RX_QUEUES];
+	u32 dma_debug_status3;
+	struct eth_ethtool_stat eth_ethtool_stat;
+};
+
+struct health_monitor_counters {
+	unsigned long mac_hw_stall_count;
+	unsigned long hw_path_stall_count;
+	unsigned long sw_tx_path_stall_count;
+	unsigned long sw_rx_path_stall_count;
+	unsigned long sw_tx_path_recovery_count;
+	unsigned long sw_rx_path_recovery_count;
+	unsigned long mac_hw_recovery_count;
+};
+
 struct qcom_ethqos {
 	struct platform_device *pdev;
 	void __iomem *rgmii_base;
@@ -606,6 +675,12 @@ struct qcom_ethqos {
 	bool clk_active;
 	bool clk_gated;
 #endif
+	struct health_monitor *old_hm_stats;
+	struct health_monitor *new_hm_stats;
+	int last_triggered_error;
+	struct health_monitor_counters *hm_counters;
+	struct kobject *hm_sysfs_kobj;
+	bool trigger_mac_error_flag;
 };
 
 struct pps_cfg {
