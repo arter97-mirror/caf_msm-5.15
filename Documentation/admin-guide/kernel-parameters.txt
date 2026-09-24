@@ -6732,3 +6732,6 @@
 	ewait_switch_rdy=	[KNL] Sets wait for peer side switch ready before link up at boot up.
 
 	eautoneg=	[KNL] Disable C37 auto-negotiation at boot up if set to 0.
+
+	edbghm=		[KNL] Enable Ethernet health monitor debug mode if set to 1.
+			Allows trigger_stall sysfs node creation under health_monitor.
