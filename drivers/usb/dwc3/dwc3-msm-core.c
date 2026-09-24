@@ -593,7 +593,6 @@ struct dwc3_msm {
 	struct delayed_work perf_vote_work;
 	struct mutex suspend_resume_mutex;
 	struct mutex role_switch_mutex;
-	bool role_switch_in_progress;
 
 	enum usb_device_speed override_usb_speed;
 	enum usb_device_speed	max_hw_supp_speed;
@@ -5077,13 +5076,6 @@ static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 		return -EINVAL;
 
 	mutex_lock(&mdwc->role_switch_mutex);
-
-	if (mdwc->role_switch_in_progress) {
-		mutex_unlock(&mdwc->role_switch_mutex);
-		return -EAGAIN;
-	}
-	mdwc->role_switch_in_progress = true;
-
 	cur_role = dwc3_msm_get_role(mdwc);
 
 	dbg_log_string("cur_role:%s new_role:%s refcnt:%d\n", usb_role_string(cur_role),
@@ -5096,7 +5088,6 @@ static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 	 */
 	if (mdwc->drd_state != DRD_STATE_UNDEFINED && cur_role == role) {
 		dbg_log_string("no USB role change");
-		mdwc->role_switch_in_progress = false;
 		mutex_unlock(&mdwc->role_switch_mutex);
 		return 0;
 	}
@@ -5135,10 +5126,6 @@ static int dwc3_msm_set_role(struct dwc3_msm *mdwc, enum usb_role role)
 	mutex_unlock(&mdwc->role_switch_mutex);
 
 	dwc3_ext_event_notify(mdwc);
-
-	mutex_lock(&mdwc->role_switch_mutex);
-	mdwc->role_switch_in_progress = false;
-	mutex_unlock(&mdwc->role_switch_mutex);
 	return 0;
 }
 
@@ -6958,27 +6945,13 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 	int ret = 0;
 	struct dwc3 *dwc = platform_get_drvdata(mdwc->dwc3);
 	u32 reg;
-	if (!mdwc || !mdwc->dwc3 || !dwc || !mdwc->hs_phy || !mdwc->ss_phy)
-		return -EINVAL;
-
-	mutex_lock(&mdwc->role_switch_mutex);
-
-	/*
-	 * Reject host start/stop while another role transition is already
-	 * running. This closes the re-entry window between role switch,
-	 * extcon callbacks and OTG state machine workqueue execution.
-	 */
-	if (mdwc->role_switch_in_progress) {
-		mutex_unlock(&mdwc->role_switch_mutex);
-		return -EAGAIN;
-	}
 
 	if (on) {
 		dev_dbg(mdwc->dev, "%s: turn on host\n", __func__);
 		ret = vbus_regulator_toggle(mdwc, true);
 		if (ret) {
 			dev_err(mdwc->dev, "unable to enable vbus_reg\n");
-			goto out_unlock;
+			return ret;
 		}
 		mdwc->hs_phy->flags |= PHY_HOST_MODE;
 		dbg_event(0xFF, "hs_phy_flag:", mdwc->hs_phy->flags);
@@ -6992,7 +6965,7 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			vbus_regulator_toggle(mdwc, false);
 			mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
 			pm_runtime_set_suspended(mdwc->dev);
-            goto out_unlock;
+			return ret;
 		}
 		dbg_event(0xFF, "StrtHost gync",
 			atomic_read(&mdwc->dev->power.usage_count));
@@ -7096,10 +7069,6 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 					    PM_QOS_DEFAULT_VALUE);
 		msm_dwc3_perf_vote_enable(mdwc, true);
 	} else {
-		if (!mdwc->in_host_mode) {
-			mutex_unlock(&mdwc->role_switch_mutex);
-			return 0;
-		}
 		dev_dbg(mdwc->dev, "%s: turn off host\n", __func__);
 		vbus_regulator_toggle(mdwc, false);
 		msm_dwc3_perf_vote_enable(mdwc, false);
@@ -7156,12 +7125,8 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		if (mdwc->wcd_usbss)
 			wcd_usbss_switch_update(WCD_USBSS_USB, WCD_USBSS_CABLE_DISCONNECT);
 	}
-	mutex_unlock(&mdwc->role_switch_mutex);
-	return 0;
 
-out_unlock:
-	mutex_unlock(&mdwc->role_switch_mutex);
-	return ret;
+	return 0;
 }
 
 static void dwc3_override_vbus_status(struct dwc3_msm *mdwc, bool vbus_present)
