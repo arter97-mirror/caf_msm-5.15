@@ -13,6 +13,7 @@
 #include <linux/wait.h>
 #include <linux/rwsem.h>
 #include <linux/uidgid.h>
+#include <linux/suspend.h>
 #include <linux/pm_wakeup.h>
 #include <linux/of_device.h>
 #include <linux/ipc_logging.h>
@@ -24,9 +25,14 @@
 #if IS_ENABLED(CONFIG_QRTR_BPF_FILTER)
 #include "bpf_service.h"
 #endif
+#define MAX_QRTR_WS_NAME 256
 #define QRTR_LOG_PAGE_CNT 4
 #define QRTR_INFO(ctx, x, ...)				\
-	ipc_log_string(ctx, x, ##__VA_ARGS__)
+	do {	\
+		ipc_log_string(ctx, x, ##__VA_ARGS__);	\
+		if (print_to_dmesg)	\
+			pr_err("[%s]"x, __func__, ##__VA_ARGS__); \
+	} while (0)
 
 #define QRTR_PROTO_VER_1 1
 #define QRTR_PROTO_VER_2 3
@@ -113,6 +119,10 @@ struct qrtr_sock {
 	struct sockaddr_qrtr peer;
 
 	int state;
+	int owner_pid;
+	int sender_pid;
+	char owner_name[TASK_COMM_LEN];
+	char sender_name[TASK_COMM_LEN];
 };
 
 static inline struct qrtr_sock *qrtr_sk(struct sock *sk)
@@ -123,6 +133,8 @@ static inline struct qrtr_sock *qrtr_sk(struct sock *sk)
 
 static unsigned int qrtr_local_nid = CONFIG_QRTR_NODE_ID;
 static unsigned int qrtr_wakeup_ms = CONFIG_QRTR_WAKEUP_MS;
+
+static bool print_to_dmesg = false;
 
 /* for node ids */
 static RADIX_TREE(qrtr_nodes, GFP_ATOMIC);
@@ -193,6 +205,7 @@ struct qrtr_node {
 	void *ilc;
 
 	struct xarray no_wake_svc; /* services that will not wake up APPS */
+	bool ws_name_debug_enable;
 };
 
 struct qrtr_tx_flow_waiter {
@@ -877,7 +890,7 @@ static void qrtr_node_assign(struct qrtr_node *node, unsigned int nid)
 	if (!radix_tree_lookup(&qrtr_nodes, nid))
 		radix_tree_insert(&qrtr_nodes, nid, node);
 
-	if (node->nid == QRTR_EP_NID_AUTO)
+	if (node->nid == QRTR_EP_NID_AUTO) 
 		node->nid = nid;
 	spin_unlock_irqrestore(&qrtr_nodes_lock, flags);
 }
@@ -989,6 +1002,31 @@ static void qrtr_backup_deinit(void)
 	skb_queue_purge(&qrtr_backup_lo);
 	skb_queue_purge(&qrtr_backup_md);
 	skb_queue_purge(&qrtr_backup_hi);
+}
+
+static void qrtr_debug_change_ws_name(struct qrtr_node *node,
+		int src_node, int src_port,
+		int dst_node, int dst_port,
+		char *owner_name, int owner_pid,
+		char *sender_name, int sender_pid)
+{
+	char buf[MAX_QRTR_WS_NAME + 1] = {0};
+	unsigned long flags;
+
+	if(!node->ws_name_debug_enable)
+		return;
+
+	snprintf(buf, MAX_QRTR_WS_NAME,
+			"qrtr_ws_src_%d_%d_dst_%d_%d_svc_%d_%d_owner_%d_%s_sender_%d_%s",
+			src_node, src_port, dst_node, dst_port,
+			qrtr_get_service_id(dst_node, dst_port),
+			qrtr_get_service_id(src_node, src_port),
+			owner_pid, owner_name ? owner_name : "",
+			sender_pid, sender_name ? sender_name : "");
+
+	spin_lock_irqsave(&node->ws->lock, flags);
+	strlcpy((char *)node->ws->name, buf, MAX_QRTR_WS_NAME + 1);
+	spin_unlock_irqrestore(&node->ws->lock, flags);
 }
 
 /**
@@ -1107,6 +1145,14 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
 	 */
 	svc_id = qrtr_get_service_id(cb->src_node, cb->src_port);
 	if (cb->type != QRTR_TYPE_DATA || cb->dst_node != qrtr_local_nid) {
+		qrtr_debug_change_ws_name(node, cb->src_node, cb->src_port,
+				cb->dst_node, cb->dst_port, NULL, -1, NULL, -1);
+
+		QRTR_INFO(node->ilc,"qrtr_ws type:%d src[0x%x:0x%x] dst[0x%x:0x%x] svc_id[0x%x 0x%x]\n",
+			cb->type,cb->src_node, cb->src_port, cb->dst_node, cb->dst_port,
+			qrtr_get_service_id(cb->dst_node, cb->dst_port),
+			qrtr_get_service_id(cb->src_node, cb->src_port));
+
 		skb_queue_tail(&node->rx_queue, skb);
 		kthread_queue_work(&node->kworker, &node->read_data);
 		pm_wakeup_ws_event(node->ws, qrtr_wakeup_ms, true);
@@ -1115,6 +1161,19 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
 		if (!ipc) {
 			kfree_skb(skb);
 			return -ENODEV;
+		}
+
+		if (!xa_load(&node->no_wake_svc, svc_id)){
+			qrtr_debug_change_ws_name(node, cb->src_node, cb->src_port,
+					cb->dst_node, cb->dst_port,
+					ipc->owner_name, ipc->owner_pid,
+					ipc->sender_name, ipc->sender_pid);
+			QRTR_INFO(node->ilc,"qrtr_ws type:%d src[0x%x:0x%x] dst[0x%x:0x%x] svc_id[0x%x 0x%x] owner[%d %s] sender[%d %s]\n",
+				cb->type,cb->src_node, cb->src_port, cb->dst_node, cb->dst_port,
+				qrtr_get_service_id(cb->dst_node, cb->dst_port),
+				qrtr_get_service_id(cb->src_node, cb->src_port),
+				ipc->owner_pid, ipc->owner_name,
+				ipc->sender_pid, ipc->sender_name);
 		}
 
 		if (sock_queue_rcv_skb(&ipc->sk, skb)) {
@@ -1383,6 +1442,8 @@ int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int net_id,
 	size_t size;
 	struct qrtr_node *node;
 	struct sched_param param = {.sched_priority = 1};
+	const char *ws_name = NULL;
+	const char *old_ws_name = NULL;
 
 	if (!ep || !ep->xmit)
 		return -EINVAL;
@@ -1433,6 +1494,21 @@ int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int net_id,
 	ep->node = node;
 
 	node->ws = wakeup_source_register(NULL, "qrtr_ws");
+	node->ws_name_debug_enable = true;
+
+	if (node->ws_name_debug_enable){
+		ws_name = kmalloc(MAX_QRTR_WS_NAME + 1, GFP_KERNEL);
+		if (!ws_name) {
+			ep->node = NULL;
+			qrtr_node_release(node);
+			return -ENOMEM;
+		}
+		strlcpy((char *)ws_name, "qrtr_ws", MAX_QRTR_WS_NAME + 1); /* set default name */
+
+		old_ws_name = node->ws->name;
+		node->ws->name = ws_name;
+		kfree_const(old_ws_name);
+	}
 
 	kthread_queue_work(&node->kworker, &node->say_hello);
 	return 0;
@@ -1973,6 +2049,8 @@ static int qrtr_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 		qrtr_node_release(srv_node);
 	}
 
+	strlcpy(ipc->sender_name, current->comm, TASK_COMM_LEN);
+	ipc->sender_pid = current->pid;
 	rc = enqueue_fn(node, skb, type, &ipc->us, addr, msg->msg_flags);
 
 	if (rc >= 0)
@@ -2318,6 +2396,10 @@ static int qrtr_create(struct net *net, struct socket *sock,
 	ipc->us.sq_node = qrtr_local_nid;
 	ipc->us.sq_port = 0;
 	ipc->state = QRTR_STATE_INIT;
+	strlcpy(ipc->owner_name, current->comm, TASK_COMM_LEN);
+	ipc->owner_pid = current->pid;
+	ipc->sender_pid = -1;
+	strlcpy(ipc->sender_name, "", TASK_COMM_LEN);
 
 	return 0;
 }
@@ -2346,6 +2428,31 @@ static void qrtr_update_node_id(void)
 	}
 }
 
+static int qrtr_pm_notify(struct notifier_block *nb,
+			unsigned long mode, void *_unused)
+{
+	switch (mode) {
+	case PM_HIBERNATION_PREPARE:
+	case PM_RESTORE_PREPARE:
+	case PM_SUSPEND_PREPARE:
+		print_to_dmesg = true;
+		break;
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+	case PM_POST_SUSPEND:
+		print_to_dmesg = false;
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+static struct notifier_block qrtr_pm_nb = {
+	.notifier_call = qrtr_pm_notify,
+};
+
 static int __init qrtr_proto_init(void)
 {
 	int rc;
@@ -2366,6 +2473,8 @@ static int __init qrtr_proto_init(void)
 
 	qrtr_backup_init();
 
+	register_pm_notifier(&qrtr_pm_nb);
+
 	return 0;
 
 err_sock:
@@ -2383,6 +2492,8 @@ static void __exit qrtr_proto_fini(void)
 	proto_unregister(&qrtr_proto);
 
 	qrtr_backup_deinit();
+
+	unregister_pm_notifier(&qrtr_pm_nb);
 }
 module_exit(qrtr_proto_fini);
 
