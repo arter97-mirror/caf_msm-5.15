@@ -5901,6 +5901,7 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	dwc = platform_get_drvdata(mdwc->dwc3);
 	if (!dwc) {
 		dev_err(mdwc->dev, "Failed to get dwc3 device\n");
+		put_device(&mdwc->dwc3->dev);
 		mdwc->dwc3 = NULL;
 		ret = -ENODEV;
 		goto err;
@@ -5908,6 +5909,7 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 
 	if (dwc->desired_dr_role == 0 && dwc->dr_mode == USB_DR_MODE_OTG) {
 		dev_err(mdwc->dev, "Failed to set mode\n");
+		put_device(&mdwc->dwc3->dev);
 		mdwc->dwc3 = NULL;
 		ret = -EAGAIN;
 		goto err;
@@ -5944,6 +5946,7 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	if (!mdwc->dwc3_drd_sw && dwc->dr_mode == USB_DR_MODE_OTG &&
 	    device_property_read_bool(dwc->dev, "usb-role-switch")) {
 		dev_dbg(mdwc->dev, "dwc3 drd role switch not registered yet\n");
+		put_device(&mdwc->dwc3->dev);
 		mdwc->dwc3 = NULL;
 		ret = -EAGAIN;
 		goto err;
