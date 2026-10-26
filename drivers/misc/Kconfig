@@ -542,6 +542,23 @@ config FSPAPP_CLIENT
 
 	  If unsure, say N.
 
+config FSPAPP_ICRYPTO_CLIENT
+	tristate "FSPAPP Icrypto  client"
+	depends on FSPAPP_CLIENT
+	help
+	  Enable support for the FSPAPP Icrypto client driver.
+
+	  This driver provides an interface between the Linux kernel and
+	  the Qualcomm Trusted Execution Environment (QTEE). It is used to
+	  communicate with the FSPAPP trusted application and retrieve the
+	  CEK (Chip/Customer Encryption Key) required by secure services
+	  and platform-specific features.
+
+	  Select this option if your platform requires access to the CEK
+	  through the FSPAPP trusted application running in QTEE.
+
+	  If unsure, say N.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

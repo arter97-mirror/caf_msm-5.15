@@ -7,6 +7,8 @@
  * Originally written by Michael Halcrow, Ildar Muslukhov, and Uday Savagaonkar.
  * Heavily modified since then.
  */
+/* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+*/
 
 #ifndef _FSCRYPT_PRIVATE_H
 #define _FSCRYPT_PRIVATE_H
@@ -26,6 +28,8 @@
  * absolute minimum, which applies when only 128-bit encryption is used.
  */
 #define FSCRYPT_MIN_KEY_SIZE	16
+
+#define FSCRYPT_MAX_STANDARD_KEY_SIZE	64
 
 #define FSCRYPT_MAX_HW_WRAPPED_KEY_SIZE	128
 
