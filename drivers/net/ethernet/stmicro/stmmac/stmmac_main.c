@@ -1311,12 +1311,47 @@ static void stmmac_mac_config_rx_queues_routing(struct stmmac_priv *priv)
 	}
 }
 
+/**
+ * stmmac_stop_rx_dma - stop RX DMA channel
+ * @priv: driver private structure
+ * @chan: RX channel index
+ * Description:
+ * This stops a RX DMA channel
+ */
+static void stmmac_stop_rx_dma(struct stmmac_priv *priv, u32 chan)
+{
+	netdev_dbg(priv->dev, "DMA RX processes stopped in channel %d\n", chan);
+	if (priv->plat->rx_queues_cfg[chan].skip_sw)
+		return;
+	stmmac_stop_rx(priv, priv->ioaddr, chan);
+}
+
+/**
+ * stmmac_stop_tx_dma - stop TX DMA channel
+ * @priv: driver private structure
+ * @chan: TX channel index
+ * Description:
+ * This stops a TX DMA channel
+ */
+static void stmmac_stop_tx_dma(struct stmmac_priv *priv, u32 chan)
+{
+	netdev_dbg(priv->dev, "DMA TX processes stopped in channel %d\n", chan);
+
+	if (chan > priv->plat->tx_queues_to_use)
+		return;
+
+	if (priv->plat->tx_queues_cfg[chan].skip_sw)
+		return;
+	stmmac_stop_tx(priv, priv->ioaddr, chan);
+}
+
 static void stmmac_mac_link_down(struct phylink_config *config,
 				 unsigned int mode, phy_interface_t interface)
 {
 	struct stmmac_priv *priv = netdev_priv(to_net_dev(config->dev));
 	int ret = 0;
 	u32 tstamp_fifo_level = 0;
+	u32 chan;
 	int i = 0;
 	int val = 0;
 	u64 ns = 0;
@@ -1334,6 +1369,14 @@ static void stmmac_mac_link_down(struct phylink_config *config,
 
 	/* Flush MTL TX Queue 0 to drain any frames staged in the FIFO */
 	stmmac_flush_tx_mtl(priv, priv->hw, 0);
+
+	if (priv->plat->fixed_phy_mode &&
+	    priv->plat->plat_wait_for_emac_rx_clk_en) {
+		for (chan = 1; chan < priv->plat->tx_queues_to_use; chan++) {
+			stmmac_stop_tx_dma(priv, chan);
+			stmmac_flush_tx_mtl(priv, priv->hw, chan);
+		}
+	}
 
 	qcom_ethstate_update(priv->plat, EMAC_LINK_DOWN);
 
@@ -1389,6 +1432,7 @@ static void stmmac_mac_link_up(struct phylink_config *config,
 {
 	struct stmmac_priv *priv = netdev_priv(to_net_dev(config->dev));
 	u32 ctrl;
+	u32 chan;
 	int phy_data = 0;
 	int ret = 0;
 
@@ -1550,6 +1594,17 @@ static void stmmac_mac_link_up(struct phylink_config *config,
 		stmmac_mac_set(priv, priv->ioaddr, true);
 	}
 
+	stmmac_mac_set(priv, priv->ioaddr, true);
+	if (!priv->plat->mac_suspended &&
+	    !test_bit(STMMAC_RESETING, &priv->state) &&
+	    priv->plat->fixed_phy_mode &&
+	    priv->plat->plat_wait_for_emac_rx_clk_en &&
+	    priv->plat->rx_clk_rdy) {
+		for (chan = 1; chan < priv->plat->tx_queues_to_use; chan++) {
+			if (!priv->plat->tx_queues_cfg[chan].skip_sw)
+				stmmac_start_tx(priv, priv->ioaddr, chan);
+		}
+	}
 	if (phy && priv->dma_cap.eee) {
 		priv->eee_active =
 			phy_init_eee(phy, !priv->plat->rx_clk_runs_in_lpi) >= 0;
@@ -2773,40 +2828,6 @@ static void stmmac_start_tx_dma(struct stmmac_priv *priv, u32 chan)
 	if (priv->plat->tx_queues_cfg[chan].skip_sw)
 		return;
 	stmmac_start_tx(priv, priv->ioaddr, chan);
-}
-
-/**
- * stmmac_stop_rx_dma - stop RX DMA channel
- * @priv: driver private structure
- * @chan: RX channel index
- * Description:
- * This stops a RX DMA channel
- */
-static void stmmac_stop_rx_dma(struct stmmac_priv *priv, u32 chan)
-{
-	netdev_dbg(priv->dev, "DMA RX processes stopped in channel %d\n", chan);
-	if (priv->plat->rx_queues_cfg[chan].skip_sw)
-		return;
-	stmmac_stop_rx(priv, priv->ioaddr, chan);
-}
-
-/**
- * stmmac_stop_tx_dma - stop TX DMA channel
- * @priv: driver private structure
- * @chan: TX channel index
- * Description:
- * This stops a TX DMA channel
- */
-static void stmmac_stop_tx_dma(struct stmmac_priv *priv, u32 chan)
-{
-	netdev_dbg(priv->dev, "DMA TX processes stopped in channel %d\n", chan);
-
-	if (chan > priv->plat->tx_queues_to_use)
-		return;
-
-	if (priv->plat->tx_queues_cfg[chan].skip_sw)
-		return;
-	stmmac_stop_tx(priv, priv->ioaddr, chan);
 }
 
 static void stmmac_enable_all_dma_irq(struct stmmac_priv *priv)
