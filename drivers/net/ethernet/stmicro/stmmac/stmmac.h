@@ -454,6 +454,7 @@ struct stmmac_priv {
 
 	__ETHTOOL_DECLARE_LINK_MODE_MASK(adv_old);
 
+	bool is_ipa_offload_suspended;
 #if IS_ENABLED(CONFIG_ETHQOS_QCOM_VER4)
 	bool ptp_init;
 	struct completion probe_done;
@@ -465,6 +466,11 @@ enum stmmac_state {
 	STMMAC_RESET_REQUESTED,
 	STMMAC_RESETING,
 	STMMAC_SERVICE_SCHED,
+};
+
+enum direction {
+	DIRECTION_TX,
+	DIRECTION_RX
 };
 
 #define GET_MEM_PDEV_DEV (priv->plat->stmmac_emb_smmu_ctx.valid ? \
@@ -530,6 +536,13 @@ struct timespec64 stmmac_calc_tas_basetime(ktime_t old_base_time,
 void stmmac_mac2mac_adjust_link(int speed, struct stmmac_priv *priv);
 void qcom_serdes_loopback_v3_1(struct plat_stmmacenet_data *plat, bool on);
 void stmmac_set_speed100(struct stmmac_priv *priv);
+
+void stmmac_reset_subtask(struct stmmac_priv *priv);
+void stmmac_stop_all_dma(struct stmmac_priv *priv);
+void stmmac_flush_all_mtl_tx(struct stmmac_priv *priv);
+
+void stmmac_perform_health_recovery(struct stmmac_priv *priv, u32 channel, enum direction dir);
+
 #if IS_ENABLED(CONFIG_STMMAC_SELFTESTS)
 void stmmac_selftest_run(struct net_device *dev,
 			 struct ethtool_test *etest, u64 *buf);
