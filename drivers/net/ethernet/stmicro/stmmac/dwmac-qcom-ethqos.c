@@ -8930,6 +8930,7 @@ static unsigned int ethqos_get_stall_status_bits(struct qcom_ethqos *ethqos,
 		status_bits |= STATUS_MAC_HW_STALLED;
 		if (mac_hw_status == MAC_HW_STALLED)
 			ethqos->hm_counters->mac_hw_stall_count++;
+		return status_bits;
 	}
 
 	if (tx_hw_status == TX_HW_PATH_STALLED || rx_hw_status == RX_HW_PATH_STALLED) {
