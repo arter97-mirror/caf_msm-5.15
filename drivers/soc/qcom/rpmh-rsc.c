@@ -1337,7 +1337,9 @@ int rpmh_rsc_init_fast_path(struct rsc_drv *drv, const struct tcs_request *msg, 
 	tcs_id = drv->ch[ch].tcs[FAST_PATH_TCS].offset;
 
 	/* We won't use the AMC IRQ to confirm if the TCS is free */
+	spin_lock_irq(&drv->lock);
 	enable_tcs_irq(drv, tcs_id, false);
+	spin_unlock_irq(&drv->lock);
 
 	__tcs_buffer_write(drv, tcs_id, 0, msg);
 
