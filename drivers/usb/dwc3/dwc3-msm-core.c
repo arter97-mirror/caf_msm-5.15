@@ -5901,6 +5901,7 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	dwc = platform_get_drvdata(mdwc->dwc3);
 	if (!dwc) {
 		dev_err(mdwc->dev, "Failed to get dwc3 device\n");
+		put_device(&mdwc->dwc3->dev);
 		mdwc->dwc3 = NULL;
 		ret = -ENODEV;
 		goto err;
@@ -5908,6 +5909,7 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 
 	if (dwc->desired_dr_role == 0 && dwc->dr_mode == USB_DR_MODE_OTG) {
 		dev_err(mdwc->dev, "Failed to set mode\n");
+		put_device(&mdwc->dwc3->dev);
 		mdwc->dwc3 = NULL;
 		ret = -EAGAIN;
 		goto err;
@@ -5941,6 +5943,14 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	}
 
 	mdwc->dwc3_drd_sw = usb_role_switch_find_by_fwnode(dev_fwnode(dwc->dev));
+	if (!mdwc->dwc3_drd_sw && dwc->dr_mode == USB_DR_MODE_OTG &&
+	    device_property_read_bool(dwc->dev, "usb-role-switch")) {
+		dev_dbg(mdwc->dev, "dwc3 drd role switch not registered yet\n");
+		put_device(&mdwc->dwc3->dev);
+		mdwc->dwc3 = NULL;
+		ret = -EAGAIN;
+		goto err;
+	}
 	if (IS_ERR(mdwc->dwc3_drd_sw)) {
 		dev_err(mdwc->dev, "failed to find dwc3 drd role switch\n");
 		ret = PTR_ERR(mdwc->dwc3_drd_sw);
@@ -7025,6 +7035,13 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		usb_role_switch_set_role(mdwc->dwc3_drd_sw, USB_ROLE_HOST);
 		if (dwc->dr_mode == USB_DR_MODE_OTG)
 			flush_work(&dwc->drd_work);
+		if (!dwc->xhci) {
+			dev_err(mdwc->dev,
+				"%s: xhci not created, host role failed\n",
+				__func__);
+			ret = -ENODEV;
+			goto err_host_start;
+		}
 		dwc3_msm_override_pm_ops(&dwc->xhci->dev, mdwc->xhci_pm_ops, true);
 		mdwc->in_host_mode = true;
 		pm_runtime_use_autosuspend(&dwc->xhci->dev);
@@ -7128,6 +7145,22 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 	}
 
 	return 0;
+
+err_host_start:
+	usb_unregister_notify(&mdwc->host_nb);
+	usb_phy_notify_disconnect(mdwc->hs_phy, USB_SPEED_HIGH);
+	if (mdwc->ss_phy->flags & PHY_HOST_MODE) {
+		usb_phy_notify_disconnect(mdwc->ss_phy, USB_SPEED_SUPER);
+		mdwc->ss_phy->flags &= ~PHY_HOST_MODE;
+	}
+	usb_redriver_notify_disconnect(mdwc->redriver);
+	mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
+	if (mdwc->wcd_usbss)
+		wcd_usbss_switch_update(WCD_USBSS_USB,
+					WCD_USBSS_CABLE_DISCONNECT);
+	vbus_regulator_toggle(mdwc, false);
+	pm_runtime_put_sync(mdwc->dev);
+	return ret;
 }
 
 static void dwc3_override_vbus_status(struct dwc3_msm *mdwc, bool vbus_present)
