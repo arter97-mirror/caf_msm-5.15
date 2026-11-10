@@ -51,6 +51,7 @@ function build_defconfig_fragments() {
 		apply_defconfig_fragment ${KERNEL_DIR}/arch/${ARCH}/configs/vendor/sdxpinn.config vendor/${MSM_ARCH}_defconfig
 		apply_defconfig_fragment ${KERNEL_DIR}/arch/${ARCH}/configs/vendor/${MSM_ARCH}.config vendor/${MSM_ARCH}_defconfig
 		if [ "${VARIANT}" = perf_defconfig ]; then
+			apply_defconfig_fragment "${KERNEL_DIR}/arch/${ARCH}/configs/vendor/${MSM_ARCH}-perf.config" "vendor/${MSM_ARCH}_defconfig"
 			return
 		fi
 		apply_defconfig_fragment ${KERNEL_DIR}/arch/${ARCH}/configs/vendor/sdxpinn_debug.config vendor/${MSM_ARCH}_defconfig
