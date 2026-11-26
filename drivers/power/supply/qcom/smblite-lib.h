@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023, 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef __SMBLITE_LIB_H
@@ -60,7 +60,7 @@ enum print_reason {
 
 #define VBAT_TO_VRAW_ADC(v)		div_u64((u64)v * 1000000UL, 194637UL)
 
-#define ITERM_LIMITS_MA			10000
+#define ITERM_LIMITS_MA			5000
 #define ADC_CHG_ITERM_MASK		32767
 #define PM5100_MAX_LIMITS_MA		2000
 #define PM5100_ADC_CHG_ITERM_MULT	16384
