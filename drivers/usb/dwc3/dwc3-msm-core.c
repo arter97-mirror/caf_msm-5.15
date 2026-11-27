@@ -76,6 +76,9 @@
 #define GEN1_U3_EXIT_RSP_RX_CLK(n)	(n)
 #define GEN1_U3_EXIT_RSP_RX_CLK_MASK	GEN1_U3_EXIT_RSP_RX_CLK(0xff)
 
+/* Global USB2 PHY Configuration Register */
+#define DWC3_GUSB2PHYCFG_EUSB2OPMODE	BIT(14)
+
 /* AHB2PHY register offsets */
 #define PERIPH_SS_AHB2PHY_TOP_CFG 0x10
 
@@ -3636,7 +3639,7 @@ static void msm_dwc3_perf_vote_enable(struct dwc3_msm *mdwc, bool enable);
 static void configure_usb_wakeup_interrupt(struct dwc3_msm *mdwc,
 	struct usb_irq *uirq, unsigned int polarity, bool enable)
 {
-	if (uirq && enable && !uirq->enable) {
+	if (uirq && uirq->irq && enable && !uirq->enable) {
 		dbg_event(0xFF, "PDC_IRQ_EN", uirq->irq);
 		dbg_event(0xFF, "PDC_IRQ_POL", polarity);
 		/* clear any pending interrupt */
@@ -3647,7 +3650,7 @@ static void configure_usb_wakeup_interrupt(struct dwc3_msm *mdwc,
 		uirq->enable = true;
 	}
 
-	if (uirq && !enable && uirq->enable) {
+	if (uirq && uirq->irq && !enable && uirq->enable) {
 		dbg_event(0xFF, "PDC_IRQ_DIS", uirq->irq);
 		disable_irq_wake(uirq->irq);
 		disable_irq_nosync(uirq->irq);
@@ -5898,6 +5901,7 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	dwc = platform_get_drvdata(mdwc->dwc3);
 	if (!dwc) {
 		dev_err(mdwc->dev, "Failed to get dwc3 device\n");
+		put_device(&mdwc->dwc3->dev);
 		mdwc->dwc3 = NULL;
 		ret = -ENODEV;
 		goto err;
@@ -5905,6 +5909,7 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 
 	if (dwc->desired_dr_role == 0 && dwc->dr_mode == USB_DR_MODE_OTG) {
 		dev_err(mdwc->dev, "Failed to set mode\n");
+		put_device(&mdwc->dwc3->dev);
 		mdwc->dwc3 = NULL;
 		ret = -EAGAIN;
 		goto err;
@@ -5938,6 +5943,14 @@ static int dwc3_msm_core_init(struct dwc3_msm *mdwc)
 	}
 
 	mdwc->dwc3_drd_sw = usb_role_switch_find_by_fwnode(dev_fwnode(dwc->dev));
+	if (!mdwc->dwc3_drd_sw && dwc->dr_mode == USB_DR_MODE_OTG &&
+	    device_property_read_bool(dwc->dev, "usb-role-switch")) {
+		dev_dbg(mdwc->dev, "dwc3 drd role switch not registered yet\n");
+		put_device(&mdwc->dwc3->dev);
+		mdwc->dwc3 = NULL;
+		ret = -EAGAIN;
+		goto err;
+	}
 	if (IS_ERR(mdwc->dwc3_drd_sw)) {
 		dev_err(mdwc->dev, "failed to find dwc3 drd role switch\n");
 		ret = PTR_ERR(mdwc->dwc3_drd_sw);
@@ -6068,9 +6081,8 @@ static int dwc3_msm_smmu_fault_handler(struct iommu_domain *domain, struct devic
 
 static int dwc3_msm_interconnect_vote_populate(struct dwc3_msm *mdwc)
 {
-	int ret_nom = 0, i = 0, j = 0, count = 0;
-	int ret_svs = 0, ret = 0;
-	u32 *vv_nom, *vv_svs;
+	int i = 0, j = 0, count = 0, ret = 0;
+	u32 *vv_nom = NULL, *vv_svs = NULL;
 
 	count = of_property_count_strings(mdwc->dev->of_node,
 						"interconnect-names");
@@ -6081,29 +6093,31 @@ static int dwc3_msm_interconnect_vote_populate(struct dwc3_msm *mdwc)
 
 	/* 2 signifies the two types of values avg & peak */
 	vv_nom = kzalloc(count * 2 * sizeof(*vv_nom), GFP_KERNEL);
-	if (!vv_nom)
-		return -ENOMEM;
-
-	vv_svs = kzalloc(count * 2 * sizeof(*vv_svs), GFP_KERNEL);
-	if (!vv_svs)
-		return -ENOMEM;
-
-	/* of_property_read_u32_array returns 0 on success */
-	ret_nom = of_property_read_u32_array(mdwc->dev->of_node,
-				"qcom,interconnect-values-nom",
-					vv_nom, count * 2);
-	if (ret_nom) {
-		dev_err(mdwc->dev, "Nominal values not found.\n");
-		ret = ret_nom;
+	if (!vv_nom) {
+		ret = -ENOMEM;
 		goto icc_err;
 	}
 
-	ret_svs = of_property_read_u32_array(mdwc->dev->of_node,
+	vv_svs = kzalloc(count * 2 * sizeof(*vv_svs), GFP_KERNEL);
+	if (!vv_svs) {
+		ret = -ENOMEM;
+		goto icc_err;
+	}
+
+	/* of_property_read_u32_array returns 0 on success */
+	ret = of_property_read_u32_array(mdwc->dev->of_node,
+				"qcom,interconnect-values-nom",
+					vv_nom, count * 2);
+	if (ret) {
+		dev_err(mdwc->dev, "Nominal values not found.\n");
+		goto icc_err;
+	}
+
+	ret = of_property_read_u32_array(mdwc->dev->of_node,
 				"qcom,interconnect-values-svs",
 					vv_svs, count * 2);
-	if (ret_svs) {
+	if (ret) {
 		dev_err(mdwc->dev, "Svs values not found.\n");
-		ret = ret_svs;
 		goto icc_err;
 	}
 
@@ -7021,6 +7035,13 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		usb_role_switch_set_role(mdwc->dwc3_drd_sw, USB_ROLE_HOST);
 		if (dwc->dr_mode == USB_DR_MODE_OTG)
 			flush_work(&dwc->drd_work);
+		if (!dwc->xhci) {
+			dev_err(mdwc->dev,
+				"%s: xhci not created, host role failed\n",
+				__func__);
+			ret = -ENODEV;
+			goto err_host_start;
+		}
 		dwc3_msm_override_pm_ops(&dwc->xhci->dev, mdwc->xhci_pm_ops, true);
 		mdwc->in_host_mode = true;
 		pm_runtime_use_autosuspend(&dwc->xhci->dev);
@@ -7044,6 +7065,17 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 			dev_dbg(mdwc->dev, "LU3:%08x\n",
 				dwc3_msm_read_reg(mdwc->base,
 					DWC31_LINK_LU3LFPSRXTIM(0)));
+		}
+
+		/*
+		 * Writing "GUSB2PHYCFG.eUSB2OPMODE = 1" addresses a USB2 host compliance
+		 * failure where TEST_J / TEST_K commands issued to the controller do not
+		 * result in proper D+ high / D- high signals.
+		 */
+		if (mdwc->use_eusb2_phy) {
+			reg = dwc3_msm_read_reg(mdwc->base, DWC3_GUSB2PHYCFG(0));
+			dwc3_msm_write_reg(mdwc->base, DWC3_GUSB2PHYCFG(0),
+				reg | DWC3_GUSB2PHYCFG_EUSB2OPMODE);
 		}
 
 		/* xHCI should have incremented child count as necessary */
@@ -7113,6 +7145,22 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 	}
 
 	return 0;
+
+err_host_start:
+	usb_unregister_notify(&mdwc->host_nb);
+	usb_phy_notify_disconnect(mdwc->hs_phy, USB_SPEED_HIGH);
+	if (mdwc->ss_phy->flags & PHY_HOST_MODE) {
+		usb_phy_notify_disconnect(mdwc->ss_phy, USB_SPEED_SUPER);
+		mdwc->ss_phy->flags &= ~PHY_HOST_MODE;
+	}
+	usb_redriver_notify_disconnect(mdwc->redriver);
+	mdwc->hs_phy->flags &= ~PHY_HOST_MODE;
+	if (mdwc->wcd_usbss)
+		wcd_usbss_switch_update(WCD_USBSS_USB,
+					WCD_USBSS_CABLE_DISCONNECT);
+	vbus_regulator_toggle(mdwc, false);
+	pm_runtime_put_sync(mdwc->dev);
+	return ret;
 }
 
 static void dwc3_override_vbus_status(struct dwc3_msm *mdwc, bool vbus_present)

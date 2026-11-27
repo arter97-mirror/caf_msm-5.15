@@ -2582,6 +2582,22 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 			}
 			pages[idx].addr = map->phys + offset;
 			pages[idx].size = num << PAGE_SHIFT;
+			/*
+			 * Check for page range overflow and validate page
+			 * range is not greater than map buffer range.
+			 * This prevents potential buffer overflow
+			 * and memory corruption that could be exploited.
+			 */
+			if (pages[idx].addr > (ULLONG_MAX - pages[idx].size) ||
+			   (pages[idx].addr + pages[idx].size) >
+					(map->phys + map->size)) {
+				err = -EFAULT;
+				ADSPRPC_ERR(
+					"bad addr 0x%llx len %zu IPA 0x%llx size %zu fd %d\n",
+					(uintptr_t)lpra[i].buf.pv, len,
+					map->phys, map->size, map->fd);
+				goto bail;
+			}
 		}
 		rpra[i].buf.pv = buf;
 	}
@@ -3148,6 +3164,9 @@ static void fastrpc_wait_for_completion(struct smq_invoke_ctx *ctx,
 				spin_lock_irqsave(&ctx->fl->aqlock, flags);
 				if (!ctx->is_work_done) {
 					ctx->is_early_wakeup = false;
+					/* restore re-queueable state when work is not done */
+					if (hlist_unhashed(&ctx->asyncn))
+						hlist_add_fake(&ctx->asyncn);
 					*ptr_isworkdone = false;
 				} else
 					*ptr_isworkdone = true;
@@ -3181,6 +3200,9 @@ static void fastrpc_wait_for_completion(struct smq_invoke_ctx *ctx,
 				spin_lock_irqsave(&ctx->fl->aqlock, flags);
 				if (!ctx->is_work_done) {
 					ctx->is_early_wakeup = false;
+					/* restore re-queueable state when work is not done */
+					if (hlist_unhashed(&ctx->asyncn))
+						hlist_add_fake(&ctx->asyncn);
 					*ptr_isworkdone = false;
 				} else
 					*ptr_isworkdone = true;
@@ -3207,6 +3229,9 @@ static void fastrpc_wait_for_completion(struct smq_invoke_ctx *ctx,
 				spin_lock_irqsave(&ctx->fl->aqlock, flags);
 				if (!ctx->is_work_done) {
 					ctx->is_early_wakeup = false;
+					/* restore re-queueable state when work is not done */
+					if (hlist_unhashed(&ctx->asyncn))
+						hlist_add_fake(&ctx->asyncn);
 					*ptr_isworkdone = false;
 				} else
 					*ptr_isworkdone = true;
