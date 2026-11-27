@@ -202,6 +202,9 @@ struct qcom_slim_ngd_ctrl {
 	struct work_struct ngd_up_work;
 	struct workqueue_struct *mwq;
 	struct completion qmi_up;
+	bool ssr_recovery;
+	struct completion recovery_done;
+	int recovery_result;
 	struct completion xfer_done;
 	struct completion sync_done;
 	struct completion tx_sent;
@@ -1676,14 +1679,23 @@ static int qcom_slim_ngd_runtime_resume(struct device *dev)
 	SLIM_INFO(ctrl, "Slim runtime resume\n");
 
 	mutex_lock(&ctrl->suspend_resume_lock);
-	if (!ctrl->qmi.handle) {
-		SLIM_WARN(ctrl, "%s QMI handle is NULL, wait for QMI ready\n", __func__);
+	if (ctrl->ssr_recovery) {
+		/* The SSR worker exclusively owns complete NGD restoration. */
+		SLIM_INFO(ctrl, "%s waiting for NGD recovery after SSR\n",
+			  __func__);
 		mutex_unlock(&ctrl->suspend_resume_lock);
-		ret = wait_for_completion_interruptible_timeout(&ctrl->qmi_up,
+		ret = wait_for_completion_interruptible_timeout(&ctrl->recovery_done,
 								SLIM_QMI_HANDLE_TOUT);
 		if (ret <= 0)
-			return -ETIMEDOUT;
-		mutex_lock(&ctrl->suspend_resume_lock);
+			return ret ? ret : -ETIMEDOUT;
+
+		return READ_ONCE(ctrl->recovery_result);
+	}
+	if (!ctrl->qmi.handle) {
+		/* QMI client initialization is asynchronous during normal boot. */
+		SLIM_INFO(ctrl, "%s QMI handle is NULL during boot\n", __func__);
+		mutex_unlock(&ctrl->suspend_resume_lock);
+		return 0;
 	}
 
 	qcom_slim_ngd_enable_irq(ctrl);
@@ -1711,29 +1723,66 @@ static int qcom_slim_ngd_runtime_resume(struct device *dev)
 	return ret;
 }
 
+static int qcom_slim_ngd_recover(struct qcom_slim_ngd_ctrl *ctrl)
+{
+	int ret;
+
+	mutex_lock(&ctrl->suspend_resume_lock);
+	qcom_slim_ngd_enable_irq(ctrl);
+	ret = qcom_slim_ngd_power_up(ctrl);
+	if (ret) {
+		if (ctrl->state != QCOM_SLIM_NGD_CTRL_DOWN)
+			ctrl->state = QCOM_SLIM_NGD_CTRL_ASLEEP;
+		qcom_slim_ngd_disable_irq(ctrl);
+		ret = -EAGAIN;
+	} else {
+		ctrl->state = QCOM_SLIM_NGD_CTRL_AWAKE;
+	}
+
+	ctrl->recovery_result = ret;
+	ctrl->ssr_recovery = false;
+	complete_all(&ctrl->recovery_done);
+	mutex_unlock(&ctrl->suspend_resume_lock);
+
+	return ret;
+}
+
 static int qcom_slim_ngd_enable(struct qcom_slim_ngd_ctrl *ctrl, bool enable)
 {
 	if (enable) {
+		bool recovering;
 		int ret = qcom_slim_qmi_init(ctrl, false);
 
 		if (ret) {
 			SLIM_ERR(ctrl, "qmi init fail, ret:%d, state:%d\n",
 					ret, ctrl->state);
+			mutex_lock(&ctrl->suspend_resume_lock);
+			if (ctrl->ssr_recovery) {
+				ctrl->recovery_result = ret;
+				ctrl->ssr_recovery = false;
+				complete_all(&ctrl->recovery_done);
+			}
+			mutex_unlock(&ctrl->suspend_resume_lock);
 			return ret;
 		}
-		/* controller state should be in sync with framework state */
-		complete(&ctrl->qmi.qmi_comp);
-		if (!pm_runtime_enabled(ctrl->ctrl.dev) ||
+		mutex_lock(&ctrl->suspend_resume_lock);
+		complete_all(&ctrl->qmi.qmi_comp);
+		recovering = ctrl->ssr_recovery;
+		mutex_unlock(&ctrl->suspend_resume_lock);
+		if (recovering)
+			ret = qcom_slim_ngd_recover(ctrl);
+		else if (!pm_runtime_enabled(ctrl->ctrl.dev) ||
 			 !pm_runtime_suspended(ctrl->ctrl.dev))
-			qcom_slim_ngd_runtime_resume(ctrl->ctrl.dev);
+			ret = qcom_slim_ngd_runtime_resume(ctrl->ctrl.dev);
 		else
-			pm_runtime_resume(ctrl->ctrl.dev);
+			ret = pm_runtime_resume(ctrl->ctrl.dev);
 
 		pm_runtime_mark_last_busy(ctrl->ctrl.dev);
 		pm_runtime_put(ctrl->ctrl.dev);
 		SLIM_INFO(ctrl, "SLIM %s: PM put count:%d\n",
 			__func__, atomic_read(&ctrl->ctrl.dev->power.usage_count));
 		SLIM_INFO(ctrl, "SLIM NGD Enable\n");
+		return ret;
 	} else {
 		qcom_slim_qmi_exit(ctrl);
 		SLIM_INFO(ctrl, "SLIM NGD Disable\n");
@@ -1833,6 +1882,14 @@ static void qcom_slim_ngd_up_worker(struct work_struct *work)
 	struct qcom_slim_ngd_ctrl *ctrl;
 
 	ctrl = container_of(work, struct qcom_slim_ngd_ctrl, ngd_up_work);
+	/* SSR and PDR can both report UP for the same ADSP restart. */
+	mutex_lock(&ctrl->suspend_resume_lock);
+	if (!ctrl->ssr_recovery && ctrl->state == QCOM_SLIM_NGD_CTRL_AWAKE) {
+		mutex_unlock(&ctrl->suspend_resume_lock);
+		SLIM_INFO(ctrl, "NGD is already recovered\n");
+		return;
+	}
+	mutex_unlock(&ctrl->suspend_resume_lock);
 
 	/* Make sure qmi service is up before continuing */
 	if (!wait_for_completion_interruptible_timeout(&ctrl->qmi_up,
@@ -1853,6 +1910,16 @@ static int qcom_slim_ngd_ssr_pdr_notify(struct qcom_slim_ngd_ctrl *ctrl,
 	switch (action) {
 	case QCOM_SSR_BEFORE_SHUTDOWN:
 	case SERVREG_SERVICE_STATE_DOWN:
+		/* Abort pending QMI requests before taking the resume lock. */
+		qcom_slim_qmi_exit(ctrl);
+		mutex_lock(&ctrl->suspend_resume_lock);
+		if (!ctrl->ssr_recovery) {
+			ctrl->ssr_recovery = true;
+			reinit_completion(&ctrl->qmi.qmi_comp);
+			reinit_completion(&ctrl->recovery_done);
+			ctrl->recovery_result = -EINPROGRESS;
+		}
+		mutex_unlock(&ctrl->suspend_resume_lock);
 		trace_rproc_qcom_event(dev_name(ctrl->dev),
 			"QCOM_SSR_BEFORE_SHUTDOWN", "slim_ngd_ssr_pdr-enter");
 		SLIM_INFO(ctrl, "SLIM SSR Before Shutdown\n");
@@ -1893,7 +1960,8 @@ static int qcom_slim_ngd_ssr_pdr_notify(struct qcom_slim_ngd_ctrl *ctrl,
 			ctrl->r_mem.r_res->start = ctrl->r_mem.r_pbase;
 		}
 
-		schedule_work(&ctrl->ngd_up_work);
+		if (!schedule_work(&ctrl->ngd_up_work))
+			SLIM_INFO(ctrl, "NGD recovery work already pending\n");
 		SLIM_INFO(ctrl, "SLIM SSR up\n");
 		break;
 	case QCOM_SSR_AFTER_SHUTDOWN:
@@ -2181,6 +2249,9 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 	init_completion(&ctrl->ctrl_up);
 	init_completion(&ctrl->qmi.qmi_comp);
 	init_completion(&ctrl->qmi_up);
+	ctrl->ssr_recovery = false;
+	init_completion(&ctrl->recovery_done);
+	ctrl->recovery_result = 0;
 	init_completion(&ctrl->xfer_done);
 	init_completion(&ctrl->sync_done);
 	init_completion(&ctrl->tx_sent);
