@@ -338,14 +338,29 @@ static void dwxgmac2_dma_stop_tx(void __iomem *ioaddr, u32 chan)
 	int ret;
 	u32 value;
 
+	value = readl(ioaddr + XGMAC_DMA_CH_STATUS(chan));
+	if (value & XGMAC_TPS)
+		writel(XGMAC_TPS, ioaddr + XGMAC_DMA_CH_STATUS(chan));
+
 	value = readl(ioaddr + XGMAC_DMA_CH_TX_CONTROL(chan));
+	if (!(value & XGMAC_TXST)) {
+		pr_info("DMA is already in stop state\n");
+		return;
+	}
+
 	value &= ~XGMAC_TXST;
 	writel(value, ioaddr + XGMAC_DMA_CH_TX_CONTROL(chan));
 
-	ret = readl_poll_timeout(ioaddr + XGMAC_DMA_CH_STATUS(chan), value,
-				 value & XGMAC_TPS, 1, 100000);
-	if (ret)
-		pr_err("%s Tx DMA (%d) is not in stopped state\n", __func__, chan);
+	ret = readl_poll_timeout_atomic(ioaddr + XGMAC_DMA_CH_STATUS(chan),
+					value, value & XGMAC_TPS, 1,
+					100000);
+	if (ret) {
+		pr_info("Timed out while polling for TX stop\n");
+		return;
+	}
+
+	writel(XGMAC_TPS, ioaddr + XGMAC_DMA_CH_STATUS(chan));
+	pr_info("DMA stopped and cleared the TPS status\n");
 }
 
 static void dwxgmac2_dma_start_rx(void __iomem *ioaddr, u32 chan)
