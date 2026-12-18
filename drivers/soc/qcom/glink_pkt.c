@@ -853,7 +853,8 @@ static int glink_pkt_zerocopy_receive(struct glink_pkt_device *gpdev,
 		}
 
 		offset = data_address - ALIGN_DOWN(data_address, PAGE_SIZE);
-		copy_size = PAGE_SIZE - offset;
+		/* Do not copy beyond the packet if it ends within this page */
+		copy_size = min_t(u32, data_len, PAGE_SIZE - offset);
 		buf = (void *)leading_page;
 
 		memcpy(buf + offset, (void *)data_address, copy_size);
@@ -864,9 +865,12 @@ static int glink_pkt_zerocopy_receive(struct glink_pkt_device *gpdev,
 
 	/*
 	 * If the data does not end of the page boundary, then we need to copy
-	 * the trailing data into a zeroed out page, similar to the first page
+	 * the trailing data into a zeroed out page, similar to the first page.
+	 * Skip it when the leading page already holds the whole packet.
 	 */
-	if (!PAGE_ALIGNED(data_address + data_len)) {
+	if (!PAGE_ALIGNED(data_address + data_len) &&
+	    !(leading_page && ALIGN_DOWN(data_address + data_len, PAGE_SIZE) ==
+			    ALIGN_DOWN(data_address, PAGE_SIZE))) {
 		u32 copy_size;
 		void *dst;
 		unsigned long end;
