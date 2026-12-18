@@ -11,6 +11,7 @@
 #include "common.h"
 #include "dwmac4_dma.h"
 #include "dwmac4.h"
+#include "stmmac.h"
 
 int dwmac4_dma_reset(void __iomem *ioaddr)
 {
@@ -89,11 +90,19 @@ void dwmac4_set_rx_ring_len(void __iomem *ioaddr, u32 len, u32 chan)
 void dwmac4_enable_dma_irq(void __iomem *ioaddr, u32 chan, bool rx, bool tx)
 {
 	u32 value = readl(ioaddr + DMA_CHAN_INTR_ENA(chan));
+	u32 intr_en;
 
 	if (rx)
 		value |= DMA_CHAN_INTR_DEFAULT_RX;
-	if (tx)
+	if (tx) {
 		value |= DMA_CHAN_INTR_DEFAULT_TX;
+		/* Enable Timestamp interrupt */
+		if (chan == AUX_TS_CHANNEL) {
+			intr_en = readl(ioaddr + GMAC_INT_EN);
+			intr_en |= GMAC_INT_TSIE;
+			writel(intr_en, ioaddr + GMAC_INT_EN);
+		}
+	}
 
 	writel(value, ioaddr + DMA_CHAN_INTR_ENA(chan));
 }
@@ -101,11 +110,19 @@ void dwmac4_enable_dma_irq(void __iomem *ioaddr, u32 chan, bool rx, bool tx)
 void dwmac410_enable_dma_irq(void __iomem *ioaddr, u32 chan, bool rx, bool tx)
 {
 	u32 value = readl(ioaddr + DMA_CHAN_INTR_ENA(chan));
+	u32 intr_en;
 
 	if (rx)
 		value |= DMA_CHAN_INTR_DEFAULT_RX_4_10;
-	if (tx)
+	if (tx) {
 		value |= DMA_CHAN_INTR_DEFAULT_TX_4_10;
+		/* Enable Timestamp interrupt */
+		if (chan == AUX_TS_CHANNEL) {
+			intr_en = readl(ioaddr + GMAC_INT_EN);
+			intr_en |= GMAC_INT_TSIE;
+			writel(intr_en, ioaddr + GMAC_INT_EN);
+		}
+	}
 
 	writel(value, ioaddr + DMA_CHAN_INTR_ENA(chan));
 }
@@ -113,11 +130,19 @@ void dwmac410_enable_dma_irq(void __iomem *ioaddr, u32 chan, bool rx, bool tx)
 void dwmac4_disable_dma_irq(void __iomem *ioaddr, u32 chan, bool rx, bool tx)
 {
 	u32 value = readl(ioaddr + DMA_CHAN_INTR_ENA(chan));
+	u32 intr_en;
 
 	if (rx)
 		value &= ~DMA_CHAN_INTR_DEFAULT_RX;
-	if (tx)
+	if (tx) {
 		value &= ~DMA_CHAN_INTR_DEFAULT_TX;
+		/* Disable Timestamp interrupt */
+		if (chan == AUX_TS_CHANNEL) {
+			intr_en = readl(ioaddr + GMAC_INT_EN);
+			intr_en &= ~GMAC_INT_TSIE;
+			writel(intr_en, ioaddr + GMAC_INT_EN);
+		}
+	}
 
 	writel(value, ioaddr + DMA_CHAN_INTR_ENA(chan));
 }
@@ -125,11 +150,19 @@ void dwmac4_disable_dma_irq(void __iomem *ioaddr, u32 chan, bool rx, bool tx)
 void dwmac410_disable_dma_irq(void __iomem *ioaddr, u32 chan, bool rx, bool tx)
 {
 	u32 value = readl(ioaddr + DMA_CHAN_INTR_ENA(chan));
+	u32 intr_en;
 
 	if (rx)
 		value &= ~DMA_CHAN_INTR_DEFAULT_RX_4_10;
-	if (tx)
+	if (tx) {
 		value &= ~DMA_CHAN_INTR_DEFAULT_TX_4_10;
+		/* Disable Timestamp interrupt */
+		if (chan == AUX_TS_CHANNEL) {
+			intr_en = readl(ioaddr + GMAC_INT_EN);
+			intr_en &= ~GMAC_INT_TSIE;
+			writel(intr_en, ioaddr + GMAC_INT_EN);
+		}
+	}
 
 	writel(value, ioaddr + DMA_CHAN_INTR_ENA(chan));
 }
